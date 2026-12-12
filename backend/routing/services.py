@@ -20,10 +20,15 @@ class PlanError(Exception):
 
 def suggest_places(query: str) -> list[dict]:
     """Return concise autocomplete results from Photon/OpenStreetMap."""
-    response = requests.get(PHOTON, params={"q": query, "limit": 6, "lang": "en"}, headers=HEADERS, timeout=10)
-    response.raise_for_status()
+    try:
+        response = requests.get(PHOTON, params={"q": query, "limit": 6, "lang": "en"}, headers=HEADERS, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+    except requests.RequestException as exc:
+        raise PlanError("The place search service is temporarily unavailable. Please try again.") from exc
+
     suggestions = []
-    for feature in response.json().get("features", []):
+    for feature in data.get("features", []):
         properties = feature.get("properties", {})
         parts = []
         for key in ("name", "street", "housenumber", "city", "town", "village", "state", "country"):
