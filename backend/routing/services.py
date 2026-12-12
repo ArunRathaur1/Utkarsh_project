@@ -1,3 +1,4 @@
+import logging
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ OSRM = "https://router.project-osrm.org/route/v1/driving"
 OPEN_METEO = "https://api.open-meteo.com/v1/forecast"
 PHOTON = "https://photon.komoot.io/api/"
 HEADERS = {"User-Agent": "weather-aware-truck-routing/1.0 (local development)"}
+logger = logging.getLogger(__name__)
 
 
 class PlanError(Exception):
@@ -25,6 +27,12 @@ def suggest_places(query: str) -> list[dict]:
         response.raise_for_status()
         data = response.json()
     except requests.RequestException as exc:
+        status = exc.response.status_code if exc.response is not None else None
+        logger.warning(
+            "Photon place search failed (%s%s)",
+            type(exc).__name__,
+            f", HTTP {status}" if status else "",
+        )
         raise PlanError("The place search service is temporarily unavailable. Please try again.") from exc
 
     suggestions = []
@@ -119,9 +127,11 @@ def fetch_weather(points: list[dict]) -> list[dict]:
 
 
 def plan(origin_text: str, destination_text: str, departure_iso: str, load_lb: float, spacing_miles: int) -> dict:
+    provider = "Nominatim"
     try:
         origin, destination = geocode(origin_text), geocode(destination_text)
         route_provider = "OpenRouteService truck profile" if os.getenv("OPENROUTESERVICE_API_KEY", "").strip() else "Public OSRM"
+        provider = "OpenRouteService" if os.getenv("OPENROUTESERVICE_API_KEY", "").strip() else "OSRM"
         raw_routes = get_routes(origin, destination)
         if not raw_routes:
             raise PlanError("The routing service did not return any usable routes.")
@@ -133,6 +143,7 @@ def plan(origin_text: str, destination_text: str, departure_iso: str, load_lb: f
             points = sample_line(raw["coordinates"], spacing_miles)
             routes.append({"id": f"route-{index + 1}", "name": f"Route {index + 1}", "coordinates": raw["coordinates"], "distance_miles": round(raw["distance"], 1), "duration_seconds": int(raw["duration"]), "checkpoints": points})
         all_points = [point for route in routes for point in route["checkpoints"]]
+        provider = "Open-Meteo"
         weather_data = fetch_weather(all_points)
         if len(weather_data) != len(all_points):
             raise PlanError("The weather service did not return data for every route checkpoint. Please try again.")
@@ -186,6 +197,13 @@ def plan(origin_text: str, destination_text: str, departure_iso: str, load_lb: f
         routes[0]["recommendation_reason"] = "Best score by severe miles, high-risk miles, average risk, then travel time."
         return {"routes": routes, "recommended_route_id": routes[0]["id"], "route_count": len(routes), "requested_route_count": 3, "route_provider": route_provider, "weather_provider": "Open-Meteo", "forecast_start": departure.isoformat(), "forecast_hours": 48, "map_center": [(origin[1] + destination[1]) / 2, (origin[0] + destination[0]) / 2]}
     except requests.RequestException as exc:
+        status = exc.response.status_code if exc.response is not None else None
+        logger.warning(
+            "%s request failed (%s%s)",
+            provider,
+            type(exc).__name__,
+            f", HTTP {status}" if status else "",
+        )
         raise PlanError("A map or weather service is temporarily unavailable. Please try again.") from exc
 
 
